@@ -486,6 +486,7 @@
     <button class="tab-btn" data-tab="questions">Вопросы<span class="tab-badge" id="questionsBadge" style="display:none;"></span></button>
     <button class="tab-btn" data-tab="reviews">Отзывы<span class="tab-badge" id="reviewsBadge" style="display:none;"></span></button>
     <button class="tab-btn" data-tab="promos">Промокоды</button>
+    <button class="tab-btn" data-tab="cities">Города</button>
     <button class="tab-btn" data-tab="loyalty">Баллы</button>
   </div>
   <div class="muted" id="countLabel"></div>
@@ -522,8 +523,8 @@
       <div>
         <label>Цена, ₽</label>
         <input type="number" id="fPrice" placeholder="1750">
-      <label>Цены по городам (Город: цена, с новой строки)</label>
-      <textarea id="fCities" placeholder="Нижний Тагил: 900&#10;Екатеринбург: 1100&#10;Москва: 1400"></textarea>
+      <label>Города и цены</label>
+      <div id="fCityBox"></div>
       </div>
     </div>
 
@@ -754,9 +755,10 @@ async function enterApp(){
   await loadQuestions();
   await loadReviews();
   await loadPromos();
+  await loadCities();
 }
 
-const TAB_TITLES = { products:'Товары', orders:'Заказы', questions:'Вопросы', reviews:'Отзывы', promos:'Промокоды', loyalty:'Баллы покупателей' };
+const TAB_TITLES = { products:'Товары', orders:'Заказы', questions:'Вопросы', reviews:'Отзывы', promos:'Промокоды', cities:'Города и доставка', loyalty:'Баллы покупателей' };
 
 document.querySelectorAll('.tab-btn').forEach(btn=>{
   btn.onclick = async () => {
@@ -780,6 +782,9 @@ document.querySelectorAll('.tab-btn').forEach(btn=>{
     } else if (currentTab === 'loyalty'){
       try { await loadLoyalty(); } catch(e){ showToast(e.message); }
       if (currentTab === 'loyalty') renderLoyalty();
+    } else if (currentTab === 'cities'){
+      await loadCities();
+      renderCities();
     } else {
       await loadPromos();
       renderPromos();
@@ -1374,6 +1379,45 @@ function promoValueLabel(p){
   return p.type === 'percent' ? `−${p.value}%` : `−${fmt(p.value)}`;
 }
 
+let cityList = [];
+async function loadCities(){ cityList = await api('/api/cities'); }
+function el(tag, props={}){ return Object.assign(document.createElement(tag), props); }
+
+function renderCityBox(p){
+  const box = document.getElementById('fCityBox');
+  if (!cityList.length){ box.textContent = 'Сначала добавьте города во вкладке «Города»'; return; }
+  box.replaceChildren(...cityList.map(c => {
+    const row = el('div', { style:'display:flex;gap:10px;align-items:center;margin-bottom:8px' });
+    row.dataset.city = c.name;
+    const price = p?.city_prices?.[c.name];
+    const check = el('input', { type:'checkbox', checked: price != null, style:'width:20px;height:20px;flex:none' });
+    row.append(check, el('span', { textContent:c.name, style:'flex:1' }),
+      el('input', { type:'number', placeholder:'цена, ₽', value: price ?? '', style:'width:120px', oninput:() => { check.checked = true; } }));
+    return row;
+  }));
+}
+
+function renderCities(){
+  document.getElementById('countLabel').textContent = `${cityList.length} город(ов)`;
+  const save = async list => {
+    try { cityList = await api('/api/admin/cities', { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(list) }); renderCities(); showToast('Сохранено'); }
+    catch(e){ showToast(e.message); }
+  };
+  const field = (type, value, placeholder) => el('input', { type, value, placeholder, style:'width:100%;margin:4px 0' });
+  const rows = cityList.map((c, i) => {
+    const row = el('div', { style:'margin-bottom:14px' });
+    const fee = field('number', c.fee, 'Доставка, ₽');
+    fee.onchange = () => { cityList[i].fee = Number(fee.value); save(cityList); };
+    const del = el('button', { className:'tab-btn', textContent:'Удалить город', onclick:() => save(cityList.filter((_, j) => j !== i)) });
+    row.append(el('b', { textContent:c.name + ' — доставка, ₽' }), fee, del);
+    return row;
+  });
+  const name = field('text', '', 'Новый город'), fee = field('number', '', 'Цена доставки, ₽');
+  const add = el('button', { className:'tab-btn active', textContent:'Добавить город',
+    onclick:() => name.value.trim() && save([...cityList, { name:name.value.trim(), fee:Number(fee.value) }]) });
+  document.getElementById('list').replaceChildren(...rows, name, fee, add);
+}
+
 async function loadPromos(){
   promos = await api('/api/admin/promos');
 }
@@ -1551,7 +1595,7 @@ function openModal(id){
   document.getElementById('fSub').value = p?.subcategory || '';
   document.getElementById('subList').innerHTML = [...new Set((typeof products!=='undefined'?products:[]).map(x=>x.subcategory).filter(Boolean))].map(s=>`<option value="${s}">`).join('');
   document.getElementById('fPrice').value = p?.price || '';
-  document.getElementById('fCities').value = Object.entries(p?.city_prices || {}).map(([c,v]) => `${c}: ${v}`).join('\n');
+  renderCityBox(p);
   document.getElementById('fOldPrice').value = p?.old_price || '';
   document.getElementById('fStock').value = (p && p.stock != null) ? p.stock : '';
   document.getElementById('fSizes').value = (p?.sizes||[]).join(', ');
@@ -1639,12 +1683,14 @@ document.getElementById('saveBtn').onclick = async () => {
   const name = document.getElementById('fName').value.trim();
   const category = document.getElementById('fCategory').value.trim();
   const city_prices = {};
-  for (const line of document.getElementById('fCities').value.split('\n')){
-    if (!line.trim()) continue;
-    const m = line.match(/^\s*(.+?)\s*[:=—]\s*(\d+)\s*₽?\s*$/);
-    if (!m){ document.getElementById('formError').textContent = 'Проверьте строку: ' + line; return; }
-    city_prices[m[1]] = Number(m[2]);
+  for (const row of document.querySelectorAll('#fCityBox [data-city]')){
+    const [check, input] = row.querySelectorAll('input');
+    if (!check.checked) continue;
+    const v = Number(input.value || document.getElementById('fPrice').value);
+    if (!(v > 0)){ document.getElementById('formError').textContent = 'Укажите цену: ' + row.dataset.city; return; }
+    city_prices[row.dataset.city] = v;
   }
+  if (cityList.length && !Object.keys(city_prices).length){ document.getElementById('formError').textContent = 'Выберите хотя бы один город'; return; }
   const values = Object.values(city_prices);
   const price = values.length ? Math.min(...values) : document.getElementById('fPrice').value;
   const oldPrice = document.getElementById('fOldPrice').value;

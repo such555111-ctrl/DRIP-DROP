@@ -657,6 +657,39 @@ def locked(fn):
     return wrapper
 
 
+def load_cities():
+    """Города и цена доставки. Пока их не сохраняли в админке, берём из товаров."""
+    with DocSession() as db:
+        row = db.get(Meta, "cities")
+        if row:
+            return json.loads(row.value)
+    names = sorted({c for p in load_products() for c in (p.get("city_prices") or {})})
+    return [{"name": n, "fee": DELIVERY_FEE} for n in names]
+
+
+@app.route("/api/cities", methods=["GET"])
+def api_cities():
+    return jsonify(load_cities())
+
+
+@app.route("/api/admin/cities", methods=["PUT"])
+def api_save_cities():
+    require_admin()
+    out = {}
+    for c in (request.get_json(silent=True) or []):
+        name = str(c.get("name") or "").strip()[:60]
+        if name:
+            try:
+                out[name] = max(0, int(c.get("fee") or 0))
+            except (TypeError, ValueError):
+                abort(400, description=f"Неверная цена доставки: {name}")
+    cities = [{"name": n, "fee": f} for n, f in out.items()]
+    with DocSession() as db:
+        db.merge(Meta(key="cities", value=json.dumps(cities, ensure_ascii=False)))
+        db.commit()
+    return jsonify(cities)
+
+
 def require_admin():
     if not ADMIN_PASSWORD:
         abort(403, description="ADMIN_PASSWORD не задан на сервере")
@@ -775,7 +808,7 @@ def sanitize_city_prices(raw):
 def price_items_for_city(items, city):
     """Цены берём только из базы по выбранному городу, а не из запроса клиента."""
     by_id = {p.get("id"): p for p in load_products()}
-    cities = {c for p in by_id.values() for c in (p.get("city_prices") or {})}
+    cities = {c["name"] for c in load_cities()}
     if cities and city not in cities:
         return "Выберите город"
     for i in items:
@@ -1158,7 +1191,7 @@ def cmd_start(message: types.Message):
         "🖤 *DRIP DROP*\n\n"
         "*Всё оригинал. Цены ниже, чем у конкурентов.*\n"
         "Работаем онлайн и по предзаказам. Выбирайте товары в каталоге.\n"
-        f"🚚 Доставка — {DELIVERY_FEE} ₽" + (f", при покупке от {FREE_DELIVERY_FROM} ₽ — бесплатно" if FREE_DELIVERY_FROM > 0 else "") + "\n"
+        f"🚚 Доставка — цена зависит от города" + (f", при покупке от {FREE_DELIVERY_FROM} ₽ — бесплатно" if FREE_DELIVERY_FROM > 0 else "") + "\n"
         "📍 Самовывоз со склада — бесплатно\n\n"
         "Нажмите кнопку ниже, чтобы открыть каталог и оформить заказ.\n"
         "_21+_"
@@ -1319,6 +1352,9 @@ def create_order():
     goods_total = subtotal - discount                       # сумма корзины с учётом промокода
     if delivery["mode"] == "delivery":
         delivery["fee"] = delivery_fee_for(goods_total)     # бесплатно от FREE_DELIVERY_FROM
+        fee = next((c["fee"] for c in load_cities() if c["name"] == city), None)
+        if fee is not None and delivery["fee"]:
+            delivery["fee"] = fee
     points_to_spend = 0
     if points_to_spend:
         if not customer_chat_id:
