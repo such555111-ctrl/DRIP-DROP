@@ -1093,7 +1093,7 @@ def setup_bot_profile():
     """Один раз: описание бота и аватарка из brand/avatar.png (аватарку ставим, если Bot API это позволяет)."""
     try:
         with DocSession() as db:
-            if db.get(Meta, "bot_profile_v3"):
+            if db.get(Meta, "bot_profile_v4"):
                 return
         try:
             bot.set_my_description('Что у нас есть:\n• POD-системы и моды — от простых до продвинутых\n• Жидкости — большой выбор вкусов и крепостей\n• Расходные материалы: испарители, катушки, баки, провода и прочее\n• Аксессуары и запчасти\n\nРаботаем каждый день, отвечаем оперативно.\nДоставка: по городам, почтой или транспортными компаниями по России.\nВозраст: 21+ (подтверждение при получении).')
@@ -1112,7 +1112,7 @@ def setup_bot_profile():
             except Exception:
                 log.warning("Аватарку бота не удалось поставить автоматически — задайте её в @BotFather (/setuserpic, файл brand/avatar.png)", exc_info=True)
         with DocSession() as db:
-            db.add(Meta(key="bot_profile_v3", value=datetime.now(timezone.utc).isoformat()))
+            db.add(Meta(key="bot_profile_v4", value=datetime.now(timezone.utc).isoformat()))
             db.commit()
     except Exception:
         log.exception("Ошибка настройки профиля бота")
